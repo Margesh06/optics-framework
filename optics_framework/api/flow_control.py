@@ -1377,7 +1377,7 @@ class FlowControl:
         expression = path if path.lstrip().startswith("$") else f"$.{path}"
         try:
             matches = jsonpath_parse(expression).find(data)
-        except Exception as e:  # noqa: BLE001 - jsonpath_ng raises several types for a path that does not parse
+        except Exception as e:  # noqa: BLE001 - a bad path is a definition error and not a crash
             raise OpticsError(Code.E0503, message=f"Extract '{element_name}': '{path}' is not a valid JSONPath", cause=e) from e
         if not matches:
             raise OpticsError(Code.E0410, message=f"Extract '{element_name}': '{path}' matched nothing in the response.")

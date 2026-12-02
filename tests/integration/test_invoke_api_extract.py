@@ -120,7 +120,7 @@ def test_an_extract_that_cannot_be_read_fails_its_step_with_a_code(tmp_path, bac
 
 
 @pytest.mark.parametrize("edit", [
-    *(row.values[0] for row in _EXTRACT_FAILURES),
+    *(pytest.param(row.values[0], id=row.id) for row in _EXTRACT_FAILURES),
     pytest.param(lambda login: login["expected_result"].update(jsonpath_assertions=[{"path": "$.status", "condition": "$ == 'confirmed'"}]),
                  id="a check fails after the extract"),
     pytest.param(lambda login: login["expected_result"].update(expected_status=201), id="wrong status"),
