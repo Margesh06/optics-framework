@@ -1070,10 +1070,7 @@ class FlowControl:
         }
 
     def _forget_extracts(self, api_def) -> None:
-        """Drop what this call extracts once its request is built, or fails to build, and again when its
-        response fails a check, so a later step that uses one fails on the missing variable instead of sending
-        a value from before, a placeholder row of the elements file included. The request's own ``${name}``
-        is resolved first, so a refresh call still sends the old token."""
+        """Drop what this call extracts, so a later step fails on the missing variable instead of sending an earlier one."""
         if api_def.expected_result and api_def.expected_result.extract:
             elements = self._get_or_create_session_elements()
             for name in api_def.expected_result.extract:
