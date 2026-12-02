@@ -125,6 +125,7 @@ def test_an_extract_that_cannot_be_read_fails_its_step_with_a_code(tmp_path, bac
                  id="a check fails after the extract"),
     pytest.param(lambda login: login["expected_result"].update(expected_status=201), id="wrong status"),
     pytest.param(lambda login: login.update(endpoint=f"http://127.0.0.1:{_closed_port()}/login"), id="request fails"),
+    pytest.param(lambda login: login["request"].update(headers={"X-Tenant": "${tenant}"}), id="request cannot be prepared"),
 ])
 def test_a_failed_call_leaves_no_value_for_a_later_call_to_send(tmp_path, backend, edit):
     cases = _run(tmp_path, backend, edit)

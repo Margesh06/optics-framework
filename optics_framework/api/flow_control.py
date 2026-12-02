@@ -1049,8 +1049,10 @@ class FlowControl:
         api_def = self._get_api_definition(collection, api_name)
         internal_logger.debug(f"[INVOKE_API] Retrieved API definition: {api_name}")
 
-        url, headers, body = self._prepare_request_details(collection, api_def)
-        self._forget_extracts(api_def)
+        try:
+            url, headers, body = self._prepare_request_details(collection, api_def)
+        finally:
+            self._forget_extracts(api_def)
         internal_logger.debug(f"[INVOKE_API] Prepared request details: url={url}, headers={headers}, body={body}, method={api_def.request.method}")
         response = self._execute_request(url, headers, body, api_def.request.method)
         internal_logger.debug(f"[INVOKE_API] Received response: status_code={response.status_code}")
@@ -1068,9 +1070,10 @@ class FlowControl:
         }
 
     def _forget_extracts(self, api_def) -> None:
-        """Drop what this call extracts, before it sends and again when its response fails a check, so a
-        later step that uses one fails on the missing variable instead of sending a value from before, a
-        placeholder row of the elements file included. The request's own ``${name}`` is already resolved."""
+        """Drop what this call extracts once its request is built, or fails to build, and again when its
+        response fails a check, so a later step that uses one fails on the missing variable instead of sending
+        a value from before, a placeholder row of the elements file included. The request's own ``${name}``
+        is resolved first, so a refresh call still sends the old token."""
         if api_def.expected_result and api_def.expected_result.extract:
             elements = self._get_or_create_session_elements()
             for name in api_def.expected_result.extract:
