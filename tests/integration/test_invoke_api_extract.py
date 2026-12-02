@@ -39,7 +39,10 @@ class _Backend(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
-        self._reply({"token": TOKEN, "user": {"id": 7, "email": None}, "status": "pending"})
+        if self.path == "/refused":
+            self._reply({"authenticated": False})
+        else:
+            self._reply({"token": TOKEN, "user": {"id": 7, "email": None}, "status": "pending"})
 
     def do_GET(self):
         self.server.authorizations.append(self.headers.get("Authorization"))
@@ -109,6 +112,9 @@ _EXTRACT_FAILURES = [
                  "Extract 'user_id': '$.user.missing' matched nothing in the response.", id="a later extract matches nothing"),
     pytest.param(_extract(access_token="$.token[?"), "E0503", "Extract 'access_token': '$.token[?' is not a valid JSONPath",
                  id="extract path does not parse"),
+    pytest.param(lambda login: (login.update(endpoint="/refused"),
+                                login["expected_result"].update(jsonpath_assertions=[{"path": "$.authenticated", "condition": "$ == True"}])),
+                 "X0401", "JSONPath assertion failed: Path '$.authenticated'", id="a refused sign-in fails its check, not its extract"),
 ]
 
 
@@ -122,7 +128,7 @@ def test_an_extract_that_cannot_be_read_fails_its_step_with_a_code(tmp_path, bac
 @pytest.mark.parametrize("edit", [
     *(pytest.param(row.values[0], id=row.id) for row in _EXTRACT_FAILURES),
     pytest.param(lambda login: login["expected_result"].update(jsonpath_assertions=[{"path": "$.status", "condition": "$ == 'confirmed'"}]),
-                 id="a check fails after the extract"),
+                 id="a check fails"),
     pytest.param(lambda login: login["expected_result"].update(expected_status=201), id="wrong status"),
     pytest.param(lambda login: login.update(endpoint=f"http://127.0.0.1:{_closed_port()}/login"), id="request fails"),
     pytest.param(lambda login: login["request"].update(headers={"X-Tenant": "${tenant}"}), id="request cannot be prepared"),
