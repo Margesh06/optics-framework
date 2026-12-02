@@ -261,6 +261,12 @@ class RequestDefinition(BaseModel):
     headers: Dict[str, str] = Field(default_factory=dict)
     body: Optional[Any] = None
     timeout: Optional[int] = None
+    repeatable: bool = False
+
+    @property
+    def may_repeat(self) -> bool:
+        """A step that waits re-sends only a GET, or a call the definition says is safe to repeat."""
+        return self.repeatable or self.method.upper() == "GET"
 
 
 class ExpectedResultDefinition(BaseModel):

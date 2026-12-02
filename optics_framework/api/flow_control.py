@@ -13,13 +13,13 @@ import pandas as pd
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
-from optics_framework.common.config_handler import ConfigHandler
-from optics_framework.common.logging_config import internal_logger, execution_logger, register_secret
+from optics_framework.common.config_handler import ConfigHandler, expand_env
+from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, mask_secrets, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiData, ElementData
 from optics_framework.common.caller_policy import refuse_server_read
 from optics_framework.common.error import OpticsError, Code, plain
-from optics_framework.common import expression, fallback, utils
+from optics_framework.common import agent_core, expression, fallback, polling, utils
 from optics_framework.common.runner.step_params import bind_params, checked_in_dry_run, resolve_scalar_param, step_arguments, step_candidates
 
 
@@ -1070,6 +1070,68 @@ class FlowControl:
         except ValueError:
             return response.text
 
+    @checked_in_dry_run("api_identifier", lambda self, identifier: self._api(identifier))
+    def assert_api(self, api_identifier: str, path: str, expected: str, timeout: str = "30") -> Any:
+        """Re-sends an API call until the value at ``path`` matches ``expected``, or ``timeout`` passes.
+
+        :param api_identifier: API to call, in ``collection.api_name`` form. Only a GET repeats, unless its definition sets ``request.repeatable: true``.
+        :param path: JSONPath of the value to check, e.g. ``$.status`` or ``status``.
+        :param expected: A ``$``-condition (``$ == 'shipped'``), a comparison (``>= 1``) or a value (``shipped``, ``true``, ``42``).
+        :param timeout: Seconds to keep trying. ``0`` looks once.
+        :return: The value at ``path`` when it matched.
+        """
+        self._ensure_session()
+        collection, api_def = self._api(api_identifier)
+        if not api_def.request.may_repeat:
+            raise OpticsError(
+                Code.E0403,
+                message=f"Assert API repeats '{api_identifier}', a {api_def.request.method.upper()} call; set request.repeatable: true if repeating it is safe.",
+            )
+        seconds = polling.seconds(timeout)
+        if self.config_handler.config.remote_caller:
+            seconds = min(seconds, agent_core.KEYWORD_TIMEOUT_MAX)
+        matches = expression.expectation(expected)
+        jsonpath = self._jsonpath(path)
+        url, headers, body = self._prepare_request_details(collection, api_def)
+        last = {"seen": "no answer"}
+
+        def attempt(seconds_left: float) -> tuple[bool, Any]:
+            try:
+                response = self._execute_request(
+                    url, headers, body, api_def.request.method, timeout=max(min(seconds_left, api_def.request.timeout or 30), 1.0)
+                )
+            except OpticsError as error:
+                if error.code is not Code.E0401:
+                    raise
+                last["seen"] = f"no answer ({plain(error)})"
+                return False, None
+            try:
+                found = jsonpath.find(response.json())
+            except ValueError:
+                last["seen"] = f"a status {response.status_code} answer that is not JSON"
+                return False, None
+            if not found:
+                last["seen"] = f"nothing at {path} (status {response.status_code})"
+                return False, None
+            last["seen"] = repr(found[0].value)
+            return matches(found[0].value), found[0].value
+
+        matched, value, attempts = polling.wait_until(attempt, seconds)
+        if not matched:
+            raise OpticsError(
+                Code.E0401,
+                message=f"API '{api_def.name}': {path} did not match {expected.strip()} in {seconds:g}s ({attempts} attempts); last: {last['seen']}.",
+            )
+        return value
+
+    @staticmethod
+    def _jsonpath(path: str) -> Any:
+        """A JSONPath, or the bare ``a.b`` form, parsed once; one that does not parse fails the step before any call."""
+        try:
+            return jsonpath_parse(path if path.lstrip().startswith("$") else f"$.{path}")
+        except Exception as e:  # noqa: BLE001 - jsonpath_ng raises several types for a path that does not parse
+            raise OpticsError(Code.E0403, message=f"'{path}' is not a valid JSONPath", cause=e) from e
+
     def _api(self, identifier: str) -> Tuple[Any, Any]:
         """The collection and the definition ``collection.api_name`` names; raises as ``invoke_api`` would."""
         collection_name, api_name = self._parse_api_identifier(identifier)
@@ -1105,7 +1167,7 @@ class FlowControl:
         self, collection, api_def
     ) -> Tuple[str, dict[str, str], Optional[Any]]:
         """Constructs the full request URL, headers, and body."""
-        base_url = collection.base_url
+        base_url = self._resolve_placeholders(collection.base_url)
         endpoint = self._resolve_placeholders(api_def.endpoint)
         if endpoint.startswith(("http://", "https://")):
             full_url = endpoint
@@ -1121,15 +1183,29 @@ class FlowControl:
     def _resolve_placeholders(self, data: Any) -> Any:
         """Recursively resolves ${...} placeholders in strings, dicts, or lists."""
         if isinstance(data, str):
-            return utils.substitute_vars(data, lambda ref: self._resolve_param(f"${{{ref.name}}}"))
+            return utils.substitute_vars(data, self._placeholder_value)
         if isinstance(data, dict):
             return {k: self._resolve_placeholders(v) for k, v in data.items()}
         if isinstance(data, list):
             return [self._resolve_placeholders(i) for i in data]
         return data
 
+    def _placeholder_value(self, ref: utils.VarRef) -> str:
+        """A session variable, or for ``${ENV:NAME}`` / ``${ENV:NAME:-default}`` the environment's value, masked from now on."""
+        if ref.escaped:
+            return f"{{{ref.name}}}"
+        if not ref.name.startswith(ENV_SOURCE_PREFIX):
+            return self._resolve_param(f"${{{ref.name}}}")
+        refuse_server_read(self.config_handler.config, f"The API file's ${{{ref.name}}}")
+        value = expand_env(f"${{{ref.name[len(ENV_SOURCE_PREFIX):]}}}", where="The API file")
+        if len(value) >= MIN_SECRET_LENGTH:
+            elements = self._get_or_create_session_elements()
+            elements.secrets.add(value)
+            use_secrets(elements.secrets)
+        return value
+
     def _execute_request(
-    self, url: str, headers: dict, body: Optional[Any], method: str
+    self, url: str, headers: dict, body: Optional[Any], method: str, timeout: float = 30
     ) -> requests.Response:
         """Executes the HTTP request and returns the response."""
         try:
@@ -1146,7 +1222,7 @@ class FlowControl:
 
             start_time = datetime.now(timezone.utc)
             response = requests.request(
-                method, url, headers=headers, json=body, timeout=30
+                method, url, headers=headers, json=body, timeout=timeout
             )
             time_taken = response.elapsed.total_seconds() * 1000
 
@@ -1182,7 +1258,7 @@ class FlowControl:
             "response_body": self._response_body(response),
         }
         with open(log_file_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, default=str) + "\n")
+            f.write(mask_secrets(json.dumps(record, default=str)) + "\n")
 
     def _write_api_har(
         self,
@@ -1245,7 +1321,7 @@ class FlowControl:
             },
         }
 
-        _append_har_entry(har_file_path, json.dumps(har_entry).encode("utf-8"))
+        _append_har_entry(har_file_path, mask_secrets(json.dumps(har_entry)).encode("utf-8"))
 
     def _process_response(self, response: requests.Response, api_def) -> None:
         """Extracts data from the response and saves it to session elements."""

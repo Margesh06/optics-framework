@@ -1288,6 +1288,14 @@ class Optics:
             raise ValueError(INVALID_SETUP)
         return self.flow_control.invoke_api(cast(str, api))
 
+    @keyword("Assert API")
+    @fallback_params
+    def assert_api(self, api_identifier: fallback_str, path: str, expected: str, timeout: str = "30") -> Any:
+        """Re-send an API call until the value at a JSONPath matches, or the timeout passes."""
+        if not self.flow_control:
+            raise ValueError(INVALID_SETUP)
+        return self.flow_control.assert_api(cast(str, api_identifier), path, expected, timeout)
+
     @keyword("Read Data")
     @fallback_params
     def read_data(

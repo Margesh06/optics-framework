@@ -4,6 +4,7 @@ import itertools
 import operator
 import re
 import unicodedata
+from decimal import Decimal, InvalidOperation
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
@@ -268,6 +269,62 @@ def _numeric(value: Any) -> bool:
 def evaluate(expression: str, names: Mapping[str, Any], functions: Mapping[str, Callable[..., Any]] | None = None) -> Any:
     """Evaluate ``expression`` over ``names``; anything beyond literals, arithmetic, comparisons and the given calls raises E0406."""
     return _Evaluator(expression, names, functions or {}).run()
+
+
+_ORDERINGS: dict[str, Callable[[Any, Any], bool]] = {
+    ">=": operator.ge, "<=": operator.le, "!=": operator.ne, "==": operator.eq, ">": operator.gt, "<": operator.lt,
+}
+
+
+def _as_number(value: Any) -> Decimal | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return "null"
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def expectation(expected: str) -> Callable[[Any], bool]:
+    """``expected`` as a check of one value, for the steps that wait for a backend.
+
+    A ``$``-condition (``$ == 'shipped'``, ``len($) > 0``), a comparison (``>= 1``) or a value (``shipped``,
+    ``true``, ``42``, ``null``). Numbers compare as numbers, whatever their JSON type. A value the expectation
+    cannot judge yet, such as ``null`` for ``>= 1``, does not match; only a condition that cannot parse raises.
+    """
+    text = expected.strip()
+    source, _ = _rewrite(text, {"$": _VALUE})
+    if source != text:
+        tree = _Evaluator(text, {_VALUE: None}, _CONDITION_FUNCTIONS, source)._parse()
+        unknown = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} - {_VALUE, *_CONDITION_FUNCTIONS})
+        if unknown:
+            raise OpticsError(Code.E0403, message=f"'{text}' is not a condition on $; to match it as text, write $ == '{text}'.")
+
+        def condition(value: Any) -> bool:
+            try:
+                return bool(check_condition(text, value))
+            except OpticsError as error:
+                if error.code is Code.E0406:
+                    raise
+                return False
+        return condition
+    symbol = next((symbol for symbol in _ORDERINGS if text.startswith(symbol)), "==")
+    operand = text[len(symbol):].strip() if text.startswith(symbol) else text
+    compare = _ORDERINGS[symbol]
+
+    def check(value: Any) -> bool:
+        number, wanted = _as_number(value), _as_number(operand)
+        if number is not None and wanted is not None:
+            return compare(number, wanted)
+        return symbol in ("==", "!=") and compare(_as_text(value), operand)
+    return check
 
 
 def check_condition(condition: str, value: Any) -> Any:

@@ -22,9 +22,9 @@ _BASE_KEY = "$from"
 MAX_YAML_NODES = 1_000_000
 
 
-def expand_env(value: str) -> str:
-    """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``."""
-    return _ENV_REFERENCE.sub(_env_value, value)
+def expand_env(value: str, where: str = "The config") -> str:
+    """Replace ``$NAME``, ``${NAME}`` and ``${NAME:-default}`` with the environment; ``$$`` is a literal ``$``; ``where`` names the file in an error."""
+    return _ENV_REFERENCE.sub(lambda reference: _env_value(reference, where), value)
 
 
 def env_names(value: str) -> list[str]:
@@ -174,7 +174,7 @@ def _checked(value: Any) -> Any:
     return value
 
 
-def _env_value(reference: re.Match[str]) -> str:
+def _env_value(reference: re.Match[str], where: str = "The config") -> str:
     if reference.group(0) == "$$":
         return "$"
     braced, default, bare = reference.groups()
@@ -183,7 +183,7 @@ def _env_value(reference: re.Match[str]) -> str:
     if value is None:
         raise OpticsError(
             Code.E0501,
-            message=f"The config uses {reference.group(0)}, but the {name} environment variable is not set or is empty.",
+            message=f"{where} uses {reference.group(0)}, but the {name} environment variable is not set or is empty.",
         )
     register_config_secret(name, value)
     return value
