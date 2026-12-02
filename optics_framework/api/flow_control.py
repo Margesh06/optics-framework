@@ -13,7 +13,7 @@ import pandas as pd
 from io import StringIO
 from jsonpath_ng import parse as jsonpath_parse
 import requests
-from optics_framework.common.config_handler import ConfigHandler
+from optics_framework.common.config_handler import ConfigHandler, expand_env
 from optics_framework.common.logging_config import MIN_SECRET_LENGTH, internal_logger, execution_logger, is_secret_name, register_secret, use_secrets
 from optics_framework.common.session_manager import Session
 from optics_framework.common.models import ApiData, ElementData
@@ -1098,7 +1098,7 @@ class FlowControl:
         self, collection, api_def
     ) -> Tuple[str, dict[str, str], Optional[Any]]:
         """Constructs the full request URL, headers, and body."""
-        base_url = collection.base_url
+        base_url = self._resolve_placeholders(collection.base_url)
         endpoint = self._resolve_placeholders(api_def.endpoint)
         if endpoint.startswith(("http://", "https://")):
             full_url = endpoint
@@ -1123,7 +1123,11 @@ class FlowControl:
         return data
 
     def _placeholder_value(self, ref: utils.VarRef) -> str:
-        """The value of ``${name}``, masked from now on when ``name`` reads as a secret, whatever field it fills."""
+        """The value of ``${name}``, or the environment's for ``${ENV:NAME}``, masked from now on when its name reads as a secret."""
+        if ref.name.startswith(ENV_SOURCE_PREFIX):
+            refuse_server_read(self.config_handler.config, f"The API file's ${{{ref.name}}}")
+            # expand_env masks the value when NAME reads as a secret, as it does for config.yaml.
+            return expand_env(f"${{{ref.name[len(ENV_SOURCE_PREFIX):]}}}", where="The API file")
         value = self._resolve_param(f"${{{ref.name}}}")
         if is_secret_name(ref.name):
             self._remember_secrets({value}, MIN_SECRET_LENGTH)
