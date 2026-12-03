@@ -4,6 +4,7 @@ from typing import Any, Callable, Dict, Optional
 
 from optics_framework.api.action_keyword import ActionKeyword
 from optics_framework.api.app_management import AppManagement
+from optics_framework.api.database import Database
 from optics_framework.api.flow_control import FlowControl
 from optics_framework.api.verifier import Verifier
 from optics_framework.common.runner.keyword_register import KeywordRegistry
@@ -32,6 +33,9 @@ def build_keywords(session: Session, device: bool = True) -> Keywords:
         verifier._popup_step = action_keyword._assert_step
         for instance in (action_keyword, app_management, verifier):
             registry.register(instance)
+    # SessionConfig has no databases, so an optics serve or MCP caller never gets the database keywords.
+    if session.optics.session_config.databases:
+        registry.register(session.optics.build(Database))
     flow_control = FlowControl(session=session, keyword_map=registry.keyword_map)
     registry.register(flow_control)
     if action_keyword is not None:

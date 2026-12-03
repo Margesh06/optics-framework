@@ -24,6 +24,7 @@ class Category(StrEnum):
     MODULE = "module"
     TEST = "test"
     LIVE = "live"
+    DATABASE = "database"
     GENERAL = "general"
 
 
@@ -91,6 +92,11 @@ class Code(StrEnum):
 
     # Live (interactive session) issues
     E0901 = "E0901"
+
+    # Database issues
+    E1001 = "E1001"
+    E1002 = "E1002"
+    E1003 = "E1003"
 
 
 class ErrorSpec(BaseModel):
@@ -177,6 +183,9 @@ _SPECS = (
     (Code.E0802, Category.GENERAL, 500, "Unhandled error", None),
     (Code.E0901, Category.LIVE, 404, "Named element not defined in this project",
      "Add the element to the elements file of the project."),
+    (Code.E1001, Category.DATABASE, 500, "Cannot connect to the database", None),
+    (Code.E1002, Category.DATABASE, 500, "Database query failed", None),
+    (Code.E1003, Category.DATABASE, 500, "Database query result did not match", None),
 )
 
 ERROR_REGISTRY: Dict[str, ErrorSpec] = {
