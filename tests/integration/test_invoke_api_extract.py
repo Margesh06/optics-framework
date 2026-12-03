@@ -109,6 +109,9 @@ _EXTRACT_FAILURES = [
                  "Extract 'user_id': '$.user.missing' matched nothing in the response.", id="a later extract matches nothing"),
     pytest.param(_extract(access_token="$.token[?"), "E0503", "Extract 'access_token': '$.token[?' is not a valid JSONPath",
                  id="extract path does not parse"),
+    pytest.param(lambda login: login["expected_result"].update(extract={"access_token": "$.missing"},
+                                                             jsonpath_assertions=[{"path": "$.status", "condition": "$ == 'confirmed'"}]),
+                 "X0401", "JSONPath assertion failed: Path '$.status', Condition '$ == 'confirmed''", id="a check fails before the extract"),
 ]
 
 
@@ -122,7 +125,7 @@ def test_an_extract_that_cannot_be_read_fails_its_step_with_a_code(tmp_path, bac
 @pytest.mark.parametrize("edit", [
     *(pytest.param(row.values[0], id=row.id) for row in _EXTRACT_FAILURES),
     pytest.param(lambda login: login["expected_result"].update(jsonpath_assertions=[{"path": "$.status", "condition": "$ == 'confirmed'"}]),
-                 id="a check fails after the extract"),
+                 id="a check fails"),
     pytest.param(lambda login: login["expected_result"].update(expected_status=201), id="wrong status"),
     pytest.param(lambda login: login.update(endpoint=f"http://127.0.0.1:{_closed_port()}/login"), id="request fails"),
     pytest.param(lambda login: login["request"].update(headers={"X-Tenant": "${tenant}"}), id="request cannot be prepared"),
