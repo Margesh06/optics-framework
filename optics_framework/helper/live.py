@@ -69,7 +69,7 @@ from optics_framework.common.nl_agent import (
     AgentStep,
     AgentResult,
 )
-from optics_framework.api import ActionKeyword
+from optics_framework.api import ActionKeyword, AppManagement, Verifier
 from optics_framework.api.keywords import build_keywords
 from optics_framework.common.runner.data_reader import read_api_files
 from optics_framework.helper.execute import (
@@ -255,6 +255,9 @@ def _has_enabled(sources: List[Dict[str, DependencyConfig]]) -> bool:
     return any(details.enabled for item in sources for _name, details in item.items())
 
 
+NO_DRIVER = "needs a driver, and config.yaml enables none, so live runs only API and flow-control keywords."
+
+
 def _enabled_drivers(config: Config) -> List[str]:
     """Names of every enabled driver source in ``config``."""
     return [
@@ -268,26 +271,22 @@ def _enabled_drivers(config: Config) -> List[str]:
 def _compose_config(folder_path: Optional[str]) -> Config:
     """Load and validate the project's ``config.yaml`` for a live session.
 
-    ``optics live`` is driver-agnostic but config-driven: the project must declare
-    exactly one enabled driver (appium/selenium/playwright/…) plus at least one enabled
-    element source. There are no appium auto-defaults — the driver comes entirely from
-    the config, so the same flow works for android/web/iOS/TV.
+    ``optics live`` is driver-agnostic but config-driven: the project declares at most
+    one enabled driver (appium/selenium/playwright/…), with at least one enabled element
+    source when it does. With none, live runs only API and flow-control keywords. There
+    are no appium auto-defaults — the driver comes entirely from the config, so the same
+    flow works for android/web/iOS/TV.
     """
     config = _load_partial_config(folder_path) if folder_path else None
     if config is None:
         raise OpticsError(
             Code.E0501,
             message=(
-                "optics live needs a config.yaml with an enabled driver and elements source "
-                "in the project folder. See optics_framework/samples/ "
+                "optics live needs a config.yaml in the project folder. See optics_framework/samples/ "
                 "(android=appium, browser=playwright)."
             ),
         )
     drivers = _enabled_drivers(config)
-    if not drivers:
-        raise OpticsError(
-            Code.E0501, message="No enabled driver in config.yaml's driver_sources."
-        )
     if len(drivers) > 1:
         raise OpticsError(
             Code.E0501,
@@ -296,7 +295,8 @@ def _compose_config(folder_path: Optional[str]) -> Config:
                 "Enable just one driver_source."
             ),
         )
-    if not _has_enabled(config.elements_sources):
+    # With no driver, live runs the keywords that need none: API calls and flow control.
+    if drivers and not _has_enabled(config.elements_sources):
         raise OpticsError(
             Code.E0501, message="No enabled source in config.yaml's elements_sources."
         )
@@ -450,7 +450,7 @@ class LiveController:
 
     def _build_registry(self) -> None:
         """Build the keyword map exactly as the normal runner does (RunnerFactory)."""
-        keywords = build_keywords(self.session)
+        keywords = build_keywords(self.session, device=self.session.driver is not None)
         self.keyword_map = keywords.keyword_map
         self._action_keyword = keywords.action_keyword
 
@@ -617,6 +617,11 @@ class LiveController:
         before lookup, so ``Launch App`` and ``launch app`` suggest ``launch_app``.
         """
         normalized = "_".join(guessed.split()).lower()
+        words = guessed.split()
+        for name in ("_".join(words[:count]).lower() for count in range(len(words), 0, -1)):
+            screen_keyword = name not in self.keyword_map and any(callable(getattr(cls, name, None)) for cls in (ActionKeyword, AppManagement, Verifier))
+            if screen_keyword and self.session.driver is None:
+                return f"'{name}' {NO_DRIVER}"
         matches = difflib.get_close_matches(normalized, self.keyword_map.keys(), n=1, cutoff=0.6)
         suggestion = f" Did you mean '{matches[0]}'?" if matches else ""
         return (
@@ -1145,8 +1150,8 @@ class LiveController:
         tempdir used for framework auto-artifacts) because ``/screenshot`` is an
         explicit user action — they expect the file to survive ``/quit``.
         """
-        if self._action_keyword is None:  # pragma: no cover - defensive
-            raise OpticsError(Code.E0303, message="Screenshot capture unavailable")
+        if self._action_keyword is None:
+            raise OpticsError(Code.E0501, message=f"A screenshot {NO_DRIVER}")
         image = self._action_keyword.strategy_manager.capture_screenshot()
         output_dir = os.path.join(self.folder_path, "screenshots")
         os.makedirs(output_dir, exist_ok=True)
@@ -1163,8 +1168,8 @@ class LiveController:
         fast path (when a backend supports it) and the numpy fallback are chosen
         driver-agnostically.
         """
-        if self._action_keyword is None:  # pragma: no cover - defensive
-            raise OpticsError(Code.E0303, message="Screenshot capture unavailable")
+        if self._action_keyword is None:
+            raise OpticsError(Code.E0501, message=f"A screenshot {NO_DRIVER}")
         return self._action_keyword.strategy_manager.capture_screenshot_bytes()
 
     # -- Natural-language mode ----------------------------------------------------
@@ -1176,7 +1181,7 @@ class LiveController:
         here — they surface with an actionable message in :meth:`run_natural_language`.
         """
         if self._nl_available is None:
-            self._nl_available = _has_enabled(self.session.config.llm_models)
+            self._nl_available = self._action_keyword is not None and _has_enabled(self.session.config.llm_models)
         return self._nl_available
 
     def page_source(self) -> Optional[str]:
@@ -1206,6 +1211,8 @@ class LiveController:
         """Build (and cache) the NL agent. Raises OpticsError if no LLM is usable."""
         if self._nl_agent is not None:
             return self._nl_agent
+        if self._action_keyword is None:
+            raise OpticsError(Code.E0501, message=f"Natural-language mode reads the screen, so it {NO_DRIVER}")
         llm = self.session.optics.get_llm()  # may raise E0601 if the engine's extra is missing
         if llm is None or not getattr(llm, "instances", None):
             raise OpticsError(
